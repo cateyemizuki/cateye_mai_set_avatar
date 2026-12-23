@@ -96,7 +96,7 @@ API_GET_LOGIN_INFO_CANDIDATES = (
 # QQ 头像下载地址（多域名兜底；s=640 为大图）。
 QQ_AVATAR_URL_TEMPLATES = (
     "https://q1.qlogo.cn/g?b=qq&nk={qq}&s=640",
-    "https://q0.qlogo.cn/g?b=qq&nk={qq}&s=640",
+    "https://q2.qlogo.cn/g?b=qq&nk={qq}&s=640",
 )
 
 TICK_SECONDS = 30
@@ -177,25 +177,32 @@ class _GuardedResolver(_AiohttpResolverBase):
 
     aiohttp 默认在建立连接时重新解析域名，与下载前的 getaddrinfo 校验之间存在
     TOCTOU 窗口（域名可在此间隙切到内网 IP，即 DNS rebinding）。这里把解析收口：
-    只有解析出的地址全部安全时才交给连接器，任何一个内网地址都直接失败。
+    只向连接器提供复查通过的地址，避免连到解析过程中出现的内网地址。
     基类按 aiohttp 版本兼容取用（顶层导出 / aiohttp.abc），都没有时退化为鸭子类型。
     """
 
     async def resolve(
         self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_UNSPEC
-    ) -> list[Any]:
+    ) -> list[dict[str, str | int]]:
         infos = await asyncio.get_running_loop().getaddrinfo(
             host, port, family=family, type=socket.SOCK_STREAM
         )
-        result: list[Any] = []
-        for fam, _type, _proto, canonname, sockaddr in infos:
+        result: list[dict[str, str | int]] = []
+        for fam, _type, proto, _canonname, sockaddr in infos:
             try:
                 ip = ipaddress.ip_address(str(sockaddr[0]).split("%")[0])
             except ValueError:
                 continue
             if _ip_is_forbidden(ip):
                 continue
-            result.append((fam, socket.SOCK_STREAM, socket.IPPROTO_TCP, canonname, sockaddr))
+            result.append({
+                "hostname": host,
+                "host": str(ip),
+                "port": sockaddr[1],
+                "family": fam,
+                "proto": proto,
+                "flags": socket.AI_NUMERICHOST | socket.AI_NUMERICSERV,
+            })
         if not result:
             raise OSError(f"no safe address to connect for {host!r}")
         return result
@@ -211,13 +218,9 @@ def _is_forbidden_target(host: str) -> bool:
         return True
     if raw in ("localhost", "localhost.localdomain") or raw.endswith(".localhost"):
         return True
-    try:
-        infos = socket.getaddrinfo(raw, None, proto=socket.IPPROTO_TCP)
-    except OSError:
-        # 解析不了的目标直接拒绝（宁可少下载，不放行不可信地址）。
-        return True
+    infos = socket.getaddrinfo(raw, None, proto=socket.IPPROTO_TCP)
     if not infos:
-        return True
+        raise socket.gaierror("没有解析到地址")
     for info in infos:
         try:
             ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
@@ -246,7 +249,11 @@ async def _validate_download_url(url: str) -> str:
     host = parts.hostname or ""
     if not host:
         raise RuntimeError("图片链接缺少主机名")
-    if await asyncio.to_thread(_is_forbidden_target, host):
+    try:
+        forbidden = await asyncio.to_thread(_is_forbidden_target, host)
+    except OSError as exc:
+        raise RuntimeError(f"图片链接域名解析失败：{host}") from exc
+    if forbidden:
         raise RuntimeError("图片链接指向本机或内网地址，已拒绝下载")
     return candidate
 
@@ -331,6 +338,13 @@ def _segment_image_url(segment: dict[str, Any]) -> str:
                 return url
     return ""
 
+
+def _positive_index(value: str) -> int | None:
+    """Parse bounded positive integer command arguments without Unicode/int overflow."""
+    if not value.isdecimal() or len(value) > 18:
+        return None
+    parsed = int(value)
+    return parsed if parsed > 0 else None
 
 class SetAvatarPlugin(MaiBotPlugin):
     """每日随机头像插件。"""
@@ -602,19 +616,27 @@ class SetAvatarPlugin(MaiBotPlugin):
         """下载 bot 当前 QQ 头像并加入头像库（哈希命名，同图去重）。"""
         try:
             qq = await self._get_bot_qq()
-            data: bytes | None = None
-            last_error = "未知错误"
+            errors: list[str] = []
             for template in QQ_AVATAR_URL_TEMPLATES:
+                url = template.format(qq=qq)
+                host = urlsplit(url).hostname
                 try:
-                    data = await self._download_bytes(template.format(qq=qq))
-                    break
+                    data = await self._download_bytes(url)
                 except Exception as exc:
-                    last_error = str(exc)
-            if data is None:
-                return False, f"下载头像失败：{last_error}"
-            path, md5_hex, status = await asyncio.to_thread(
-                add_image_bytes, data, self._image_dir(), None
-            )
+                    errors.append(f"{host} 下载失败：{exc}")
+                    continue
+                try:
+                    path, md5_hex, status = await asyncio.to_thread(
+                        add_image_bytes, data, self._image_dir(), None
+                    )
+                except AvatarStoreError as exc:
+                    errors.append(f"{host} 图片校验失败：{exc}")
+                    continue
+                break
+            else:
+                last_error = "\n".join(errors) or "没有可用的头像下载地址"
+                self.ctx.logger.error("[%s] 捕获 bot 头像失败：%s", source, last_error)
+                return False, last_error
             registry = self._sync_registry(save=True)
             entry = find_entry_by_path(registry, path)
             seq = int(entry["seq"]) if entry else 0
@@ -648,7 +670,7 @@ class SetAvatarPlugin(MaiBotPlugin):
     def _tool_unavailable_reason(self) -> str:
         """工具当前不可用的原因；可用时返回空串。"""
         tool = self.config.tool
-        if not tool.allow_bot:
+        if not self.config.plugin.enabled or not tool.allow_bot:
             return "功能已在配置中关闭"
         state = self._load_state()
         tool_state = state.get("tool")
@@ -743,6 +765,7 @@ class SetAvatarPlugin(MaiBotPlugin):
             await self.ctx.send.text("权限不足：/msa 仅管理员可用。", stream_id)
             return False, "msa permission denied", True
         arg = str(groups.get("arg") or "").strip()
+        index = _positive_index(arg)
 
         if sub == "debug":
             debug_cmd = arg.split()[0].lower() if arg else ""
@@ -761,13 +784,13 @@ class SetAvatarPlugin(MaiBotPlugin):
         if sub == "bot":
             # /msa bot 捕获当前头像入库；/msa bot <组号> 等效 /msa <组号>（查看）。
             if arg:
-                if not arg.isdigit() or int(arg) < 1:
+                if index is None:
                     await self.ctx.send.text(
                         "用法：/msa bot（捕获当前头像入库）或 /msa bot 组号（查看对应组）",
                         stream_id,
                     )
                     return True, "msa bot usage", True
-                return await self._handle_list(stream_id, int(arg))
+                return await self._handle_list(stream_id, index)
             ok, detail = await self._capture_bot_avatar(source="命令")
             await self.ctx.send.text(
                 detail if ok else f"捕获失败：{detail}", stream_id
@@ -777,19 +800,19 @@ class SetAvatarPlugin(MaiBotPlugin):
         if sub == "list":
             page = 1
             if arg:
-                if not arg.isdigit() or int(arg) < 1:
+                if index is None:
                     await self.ctx.send.text(
                         "用法：/msa list [组号]（组号为正整数，省略时为第 1 组）", stream_id
                     )
                     return True, "msa list usage", True
-                page = int(arg)
+                page = index
             return await self._handle_list(stream_id, page)
 
         if sub == "remove":
-            if not arg.isdigit() or int(arg) < 1:
+            if index is None:
                 await self.ctx.send.text("用法：/msa remove 序号（可用 /msa list 查看序号）", stream_id)
                 return True, "msa remove usage", True
-            return await self._handle_remove(stream_id, int(arg))
+            return await self._handle_remove(stream_id, index)
 
         if sub != "add":
             await self.ctx.send.text(_MSA_USAGE, stream_id)
@@ -1194,19 +1217,20 @@ class SetAvatarPlugin(MaiBotPlugin):
                         continue
                     if resp.status != 200:
                         raise RuntimeError("图片下载失败：服务器未返回图片内容")
-                    # 流式限量读取：进入内存的内容最多 MAX+1 字节，再做大小校验，
-                    # 防止超大响应在 30s 超时窗口内吃满内存。
-                    data = await resp.content.read(MAX_DOWNLOAD_BYTES + 1)
+                    # read(n) 可能只返回当前可用的数据，读到空块才表示响应结束。
+                    buffer = bytearray()
+                    while chunk := await resp.content.read(min(64 * 1024, MAX_DOWNLOAD_BYTES + 1 - len(buffer))):
+                        buffer.extend(chunk)
+                        if len(buffer) > MAX_DOWNLOAD_BYTES:
+                            raise RuntimeError(f"图片超过 {MAX_DOWNLOAD_BYTES // (1024 * 1024)}MB 限制")
                     # Content-Type 闸：须为 image/*；缺失或通用类型时按文件魔数兜底。
                     content_type = str(resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                    data = bytes(buffer)
                     if not _response_is_image(content_type, data):
                         raise RuntimeError("图片下载失败：响应内容不是图片")
-                    break
+                    return data
             else:
                 raise RuntimeError("图片下载失败：重定向次数过多")
-        if len(data) > MAX_DOWNLOAD_BYTES:
-            raise RuntimeError(f"图片超过 {MAX_DOWNLOAD_BYTES // (1024 * 1024)}MB 限制")
-        return data
 
     # ==================== 路径与状态 ====================
 

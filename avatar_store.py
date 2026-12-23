@@ -292,8 +292,10 @@ def sync_registry(registry: dict, *dirs: Path | None) -> bool:
                     continue
             except OSError:
                 continue
-            if _path_key(path) in known:
+            key = _path_key(path)
+            if key in known:
                 continue
+            known.add(key)
             try:
                 mtime = path.stat().st_mtime
             except OSError:

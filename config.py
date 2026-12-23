@@ -14,7 +14,7 @@ from typing import ClassVar, Dict, List, Literal
 from maibot_sdk import Field, PluginConfigBase
 
 # 与 _manifest.json 的 version 保持同步。
-SUPPORTED_CONFIG_VERSION = "1.0.2"
+SUPPORTED_CONFIG_VERSION = "1.0.3"
 
 # 图片不是 1 比 1 时的处理方式。
 SQUARE_MODE_CENTER_CROP = "居中切割"

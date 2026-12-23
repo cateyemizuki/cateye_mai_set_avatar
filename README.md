@@ -1,6 +1,6 @@
 # 麦麦要换头像
 
-`github.cateye.mai.set_avatar` · v1.0.2 · MIT
+`github.cateye.mai.set_avatar` · v1.0.3 · MIT
 
 让 MaiBot 机器人维护一个本地头像库，按每日计划或按需更换 QQ 头像，免去每次手动换图的麻烦。适合自建 MaiBot、已接入 SnowLuma 或 NapCat 适配器的 bot 维护者。
 
@@ -135,7 +135,7 @@
 
 **`/msa bot`**
 
-- 通过适配器 `get_login_info` 取 bot 自己的 QQ 号，再从 qlogo（`q1`/`q0` 两个域名，640 px）下载当前头像。
+- 通过适配器 `get_login_info` 取 bot 自己的 QQ 号，再从 qlogo（`q1`/`q2` 两个域名，640 px）下载当前头像。
 - 按内容 MD5 命名写入 `image/`；该哈希文件已存在时提示「已在库中」及序号。
 - 不刷新更换提醒，不占工具配额。
 - `/msa bot <组号>` 只接受正整数，否则回用法提示。
@@ -265,7 +265,7 @@
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `plugin.enabled` | `true` | 插件总开关；关闭时停止每日调度、隐藏工具；插件加载时若关闭，跳过首次自动捕获 |
-| `plugin.config_version` | `1.0.2` | 配置版本，与插件版本同步；WebUI 中隐藏且不可编辑 |
+| `plugin.config_version` | `1.0.3` | 配置版本，与插件版本同步；WebUI 中隐藏且不可编辑 |
 | `core.square_mode` | `居中切割` | 非 1:1 图片处理方式：`居中切割` / `拉伸` |
 | `core.extra_dir` | 空 | 额外头像目录，绝对路径；首尾引号会去掉，相对路径忽略 |
 | `core.admins` | `[]` | 插件管理员列表，与 `plugin.permission` 合并去重；支持 `"qq:10001"` 或 `"10001"` |
@@ -302,7 +302,7 @@
 
 ## 许可证与仓库
 
-- 插件 ID：`github.cateye.mai.set_avatar`，类型 `extension`，版本 `1.0.2`。
+- 插件 ID：`github.cateye.mai.set_avatar`，类型 `extension`，版本 `1.0.3`。
 - 仓库：<https://github.com/cateyemizuki/cateye_mai_set_avatar>
 - 问题反馈：<https://github.com/cateyemizuki/cateye_mai_set_avatar/issues>
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
